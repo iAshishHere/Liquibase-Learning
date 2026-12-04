@@ -1,4 +1,4 @@
-# Liquibase Release Strategy — 2 options
+# Liquibase Tag-Based Release Strategy — Requirement Plan
 
 ## 1. Goal
 
@@ -291,19 +291,86 @@ correctness problem.
 
 ## 6. Why Order Matters in the Changelog
 
-TBD
+Tags aren't independent units — they're a timeline. A concrete example:
+`TRAX-110020_SQL` might create a `customers` table; `AdTrax_27_1_sql` might
+add a foreign key from `orders` back to it. If `AdTrax_27_1_sql` ran first,
+or if `TRAX-110020_SQL` failed and the pipeline moved on anyway,
+`AdTrax_27_1_sql` would be deploying against a database that doesn't have
+the table it depends on yet. The failure might not even show up
+immediately — it could surface later as a constraint violation or a broken
+query, long after the deployment "succeeded."
+
+For that reason, the rule is absolute, not a best-effort guideline: deploy
+`tags.txt` **strictly top to bottom**, and **stop completely** the moment
+any tag fails.
 
 ---
 
 ## 7. Changeset Identity Must Be Unique Across Tags
 
-TBD
+This is the one technical detail in this whole plan that's easy to miss and
+expensive to discover late, so it gets its own section.
+
+#### The Problem
+
+Liquibase doesn't know anything about Git tags. It only knows three things
+about a changeset: the **file path** of the changelog it came from, the
+**id**, and the **author**. When the pipeline checks out `TRAX-110020_SQL`,
+runs its changelog, then checks out `AdTrax_27_1_sql` and runs *its*
+changelog — if both of those changelogs happen to live at the same
+repo-relative path (which is likely, since checking out a different tag
+just replaces the file at the same location on disk), Liquibase has no
+built-in way to know they came from different tags. It only ever sees
+"the file at this path."
+
+That means: if `TRAX-110020_SQL` and `AdTrax_27_1_sql` both happen to
+contain a changeset with the same `author:id` pair, Liquibase will treat
+the second one as a duplicate or a checksum mismatch of the first — not as
+two legitimately different changes from two different points in history.
+
+#### The Solution
+
+Every changeset `id`, across every tag that will ever run against the same
+database, needs to be unique. This matters under either option, but shows
+up differently:
+
+- **Option 1** — whoever authors the `changelog.xml` inside each tag needs
+  to follow an id convention that can't collide with another tag's ids
+  (for example, prefixing with the tag name).
+- **Option 2** — the generator script needs to bake tag-awareness into the
+  ids it produces, not just `execution-order` and filename, or two tags
+  with similarly-named scripts will collide.
+
+We're flagging this now because it's a one-line rule to follow if it's
+agreed on up front, and a painful one to retrofit after a few releases have
+already shipped under it.
 
 ---
 
 ## 8. Assumptions
 
-TBD
+- The tags listed in `tags.txt` are already in the correct, agreed-upon
+  sequential order by the time the pipeline runs. The pipeline doesn't
+  re-derive or validate that sequence — it simply iterates the file top to
+  bottom and deploys each tag through Liquibase in that order.
+- If Option 2 is the one adopted, the generator script it depends on
+  exists, is reliable, and is maintained outside this plan. Without it,
+  Option 2 isn't viable.
+- Every tag name in `tags.txt` is a valid, existing Git tag by the time the
+  pipeline runs — the pipeline is responsible for consuming tags, not for
+  creating or validating them.
+- Once a `tags.txt` has been used for a real deployment, the tags it lists
+  are not renamed, reordered, or deleted. Rewriting a tag that's already
+  been deployed would silently change what a past deployment actually ran,
+  which this plan treats as unacceptable.
+- Changeset ids are unique across every tag that could ever run against the
+  same database
+- If Option 2 is adopted, each `.sql` file has one, unambiguous
+  `execution-order` per database. Two scripts claiming the same order for
+  the same database is a conflict that needs to be caught before
+  deployment, not discovered by Liquibase mid-run.
+
+---
 
 ## 9. Open Questions
 
