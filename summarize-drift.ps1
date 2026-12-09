@@ -1,8 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $environments = @(ConvertFrom-Json $env:TARGET_ENVIRONMENTS)
+Write-Host "Summary | Starting drift summary. Directory: $env:SUMMARY_DIRECTORY"
+Write-Host "Summary | Selected environments: $($environments -join ', ')"
 $invalidResults = @()
 $records = @(Get-ChildItem -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -File -Filter 'result-*.json' |
     ForEach-Object {
+        $recordPath = $_.FullName
         try {
             $record = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
             if ($null -eq $record -or $record -is [array] -or
@@ -13,8 +16,10 @@ $records = @(Get-ChildItem -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -File -F
             $record
         } catch {
             $invalidResults += $_.Exception.Message
+            Write-Host "Summary | Invalid result file: $recordPath. Expected a JSON object with environment, tenant, operation, and status."
         }
     })
+Write-Host "Summary | Loaded $($records.Count) valid result records; invalid files: $($invalidResults.Count)."
 $expected = @([pscustomobject]@{ environment = 'PROD'; tenant = 'Multi-Tenant-MT'; operation = 'snapshot' })
 if ($environments -contains 'QARELEASE' -or $environments -contains 'UAT') {
     $expected += [pscustomobject]@{ environment = 'PROD'; tenant = 'Single-Tenant-EJ'; operation = 'snapshot' }
@@ -35,6 +40,7 @@ foreach ($item in $expected) {
     if ($matching.Count -eq 1) { $comparisonStatus = $matching[0].status }
     if ($matching.Count -gt 1) { $comparisonStatus = 'DUPLICATE_RESULTS' }
     $expectedStatus = if ($item.operation -eq 'snapshot') { 'CAPTURED' } else { 'COMPLETED_REVIEW_REQUIRED' }
+    Write-Host "Summary | $($item.environment) / $($item.tenant) / $($item.operation): $comparisonStatus (expected $expectedStatus; matching records: $($matching.Count))."
     if ($comparisonStatus -ne $expectedStatus) { $incomplete = $true }
     $rows += [pscustomobject]@{
         environment = $item.environment
@@ -61,4 +67,10 @@ if ($incomplete) { $lines += 'Overall result: INCOMPLETE. Failed, skipped, inval
 $lines | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 ConvertTo-Json -InputObject $rows -Depth 5 | Set-Content -LiteralPath (Join-Path $env:SUMMARY_DIRECTORY 'drift-summary.json') -Encoding UTF8
 Write-Host "##vso[task.uploadsummary]$summaryPath"
-if ($incomplete) { throw 'Drift detection is incomplete; inspect the consolidated summary and failed jobs.' }
+Write-Host "Summary | Markdown report: $summaryPath"
+Write-Host "Summary | JSON report: $(Join-Path $env:SUMMARY_DIRECTORY 'drift-summary.json')"
+if ($incomplete) {
+    Write-Host 'Summary | Overall result: INCOMPLETE. Review the statuses above. Missing lower-environment results can follow a failed PROD capture; inspect that job first.'
+    throw 'Drift detection is incomplete; inspect the consolidated summary and failed jobs.'
+}
+Write-Host 'Summary | Overall result: COMPLETE. All expected operations succeeded; drift reports still require review.'
