@@ -1,4 +1,21 @@
 $ErrorActionPreference = 'Stop'
+function Protect-DriftLog {
+    param([string]$Message)
+    $sensitiveValues = @('LIQUIBASE_COMMAND_URL', 'LIQUIBASE_COMMAND_PASSWORD', 'LIQUIBASE_LICENSE_KEY', 'LIQUIBASE_COMMAND_USERNAME') |
+        ForEach-Object { [Environment]::GetEnvironmentVariable($_) } |
+        Where-Object { -not [string]::IsNullOrEmpty($_) } |
+        Sort-Object -Property Length -Descending
+    foreach ($sensitiveValue in $sensitiveValues) {
+        $Message = $Message.Replace($sensitiveValue, '[REDACTED]')
+    }
+    $Message -replace '(?i)jdbc:[^\s\x22\x27]+', '[REDACTED JDBC URL]'
+}
+function Write-DriftLog {
+    param([string]$Message)
+    foreach ($line in ((Protect-DriftLog $Message) -split '\r?\n')) {
+        Write-Host "Drift | $line"
+    }
+}
 $result = [ordered]@{
     environment = $env:DRIFT_ENVIRONMENT
     tenant = $env:DRIFT_TENANT
@@ -17,6 +34,8 @@ $outputDirectory = $env:DRIFT_OUTPUT_DIRECTORY
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 $resultPath = Join-Path $outputDirectory "result-$($env:DRIFT_TENANT).json"
 try {
+    Write-DriftLog "Starting $($result.operation): $($result.environment) / $($result.tenant)."
+    Write-DriftLog "PowerShell version: $($PSVersionTable.PSVersion). Output directory: $outputDirectory"
     if ($env:DRIFT_OPERATION -notin @('snapshot', 'diff')) {
         throw 'Operation must be snapshot or diff.'
     }
@@ -30,12 +49,14 @@ try {
             throw "Required setting $setting is missing or unresolved."
         }
     }
+    Write-DriftLog 'Required connection settings and license are populated; values are not displayed.'
     $targetSchemas = @($env:DRIFT_SCHEMAS.Split(',') | ForEach-Object { $_.Trim() })
     if ($targetSchemas -contains '') {
         throw 'Schema names must be nonempty.'
     }
     $schemas = $targetSchemas -join ','
     $result.schemas = $schemas
+    Write-DriftLog "Schemas: $schemas"
     $logPath = Join-Path $outputDirectory "$($env:DRIFT_TENANT)-execution.log"
     if ($env:DRIFT_OPERATION -eq 'snapshot') {
         $snapshotPath = Join-Path $outputDirectory "$($env:DRIFT_TENANT).json"
@@ -65,6 +86,7 @@ try {
         if ($result.baselineSha256 -ne $baselineResult.baselineSha256) {
             throw 'The production snapshot hash does not match the capture record.'
         }
+        Write-DriftLog "Production baseline identity and SHA-256 verified. Diff types: $($env:DRIFT_TYPES)"
         $snapshotUrlPath = $snapshotPath.Replace('\', '/')
         if ($snapshotUrlPath -match '[?&#]') {
             throw 'The snapshot directory cannot contain offline-URL query delimiters.'
@@ -80,16 +102,24 @@ try {
         )
     }
     $previousErrorPreference = $ErrorActionPreference
+    Write-DriftLog "Launching Liquibase $($result.operation). Full execution log: $logPath"
+    $logWriter = [System.IO.StreamWriter]::new($logPath, $false, [System.Text.Encoding]::UTF8)
     Push-Location -LiteralPath $outputDirectory
     try {
         $ErrorActionPreference = 'Continue'
         $LASTEXITCODE = $null
-        & $liquibase @arguments > $logPath 2>&1
+        & $liquibase @arguments 2>&1 | ForEach-Object {
+            $logWriter.WriteLine($_.ToString())
+            $logWriter.Flush()
+            Write-DriftLog $_.ToString()
+        }
         $liquibaseExitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousErrorPreference
+        $logWriter.Dispose()
         Pop-Location
     }
+    Write-DriftLog "Liquibase exit code: $liquibaseExitCode"
     if ($liquibaseExitCode -ne 0) {
         throw "Liquibase returned exit code $liquibaseExitCode; inspect the restricted execution log."
     }
@@ -110,10 +140,14 @@ try {
     }
 } catch {
     $result.error = 'Operation failed; inspect task details and restricted artifacts.'
-    Write-Host "##vso[task.logissue type=error]$($_.Exception.Message)"
+    Write-DriftLog "FAILED: $($_.Exception.Message)"
+    Write-DriftLog "Script location: $($_.InvocationInfo.PositionMessage)"
+    Write-DriftLog "Script stack: $($_.ScriptStackTrace)"
+    Write-Host '##vso[task.logissue type=error]Drift operation failed. See the diagnostic output above and execution log artifact.'
 } finally {
     $result.finishedUtc = [DateTime]::UtcNow.ToString('o')
     $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultPath -Encoding UTF8
+    Write-DriftLog "Result: $($result.status). Record: $resultPath"
 }
 if ($result.status -eq 'FAILED') { exit 1 }
 Write-Host "Completed $($result.operation) for $($result.environment) / $($result.tenant)."
