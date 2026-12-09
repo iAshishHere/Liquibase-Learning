@@ -1,0 +1,54 @@
+parameters:
+  - name: operation
+    type: string
+    values:
+      - snapshot
+      - diff
+  - name: tenantLabel
+    type: string
+  - name: dbUrl
+    type: string
+  - name: dbUsername
+    type: string
+  - name: dbPassword
+    type: string
+  - name: schemas
+    type: string
+  - name: outputDirectory
+    type: string
+  - name: liquibaseInstallDir
+    type: string
+  - name: environmentName
+    type: string
+    default: PROD
+  - name: referenceSchemas
+    type: string
+    default: ''
+  - name: diffTypes
+    type: string
+    default: ''
+  - name: baselineDirectory
+    type: string
+    default: ''
+
+steps:
+  - task: PowerShell@2
+    inputs:
+      targetType: filePath
+      filePath: '$(Build.SourcesDirectory)/xchnage/scripts/invoke-liquibase-drift.ps1'
+    displayName: '${{ parameters.operation }}: ${{ parameters.environmentName }} / ${{ parameters.tenantLabel }}'
+    condition: succeededOrFailed()
+    env:
+      LIQUIBASE_COMMAND_URL: ${{ parameters.dbUrl }}
+      LIQUIBASE_COMMAND_USERNAME: ${{ parameters.dbUsername }}
+      LIQUIBASE_COMMAND_PASSWORD: ${{ parameters.dbPassword }}
+      LIQUIBASE_LICENSE_KEY: $(LIQUIBASE_LICENSE_KEY)
+      DRIFT_OPERATION: ${{ parameters.operation }}
+      DRIFT_TENANT: ${{ parameters.tenantLabel }}
+      DRIFT_ENVIRONMENT: ${{ parameters.environmentName }}
+      DRIFT_SCHEMAS: ${{ parameters.schemas }}
+      DRIFT_REFERENCE_SCHEMAS: ${{ parameters.referenceSchemas }}
+      DRIFT_TYPES: ${{ parameters.diffTypes }}
+      DRIFT_BASELINE_DIRECTORY: ${{ parameters.baselineDirectory }}
+      DRIFT_OUTPUT_DIRECTORY: ${{ parameters.outputDirectory }}
+      DRIFT_INSTALL_DIRECTORY: ${{ parameters.liquibaseInstallDir }}
