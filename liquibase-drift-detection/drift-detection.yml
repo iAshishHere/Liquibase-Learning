@@ -52,6 +52,8 @@ jobs:
         value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-PROD-$(System.JobAttempt)'
     steps:
       - checkout: self
+        fetchDepth: 1
+        fetchTags: false
       - template: adoTemplates/steps/steps-install-java.yml
       - template: adoTemplates/steps/steps-install-liquibase.yml
         parameters:
@@ -106,6 +108,8 @@ jobs:
           value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-${{ environment }}-$(System.JobAttempt)'
       steps:
         - checkout: self
+          fetchDepth: 1
+          fetchTags: false
         - template: adoTemplates/steps/steps-install-java.yml
         - template: adoTemplates/steps/steps-install-liquibase.yml
           parameters:
@@ -174,6 +178,8 @@ jobs:
         value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-summary-$(System.JobAttempt)'
     steps:
       - checkout: self
+        fetchDepth: 1
+        fetchTags: false
       - task: PowerShell@2
         inputs:
           targetType: inline
@@ -186,7 +192,7 @@ jobs:
         displayName: Collect available baseline and comparison results
         inputs:
           buildType: current
-          patterns: '**/result-*.json'
+          patterns: '**/*'
           targetPath: $(summaryDirectory)
       - task: PowerShell@2
         inputs:
