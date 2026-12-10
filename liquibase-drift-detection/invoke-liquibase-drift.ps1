@@ -28,6 +28,8 @@ $result = [ordered]@{
     diffTypes = $env:DRIFT_TYPES
     baselineSha256 = $null
     report = $null
+    candidateChangelog = $null
+    candidateSha256 = $null
     error = $null
 }
 $outputDirectory = $env:DRIFT_OUTPUT_DIRECTORY
@@ -101,19 +103,46 @@ try {
             '--report-enabled=true', "--report-path=$outputDirectory", "--report-name=$reportName"
         )
     }
+    $commands = @([pscustomobject]@{ arguments = $arguments; name = $result.operation })
+    if ($env:DRIFT_OPERATION -eq 'diff') {
+        $candidateName = "$($env:DRIFT_ENVIRONMENT)-$($env:DRIFT_TENANT)-reconciliation.xml"
+        $candidateDirectory = Join-Path $outputDirectory "$($env:DRIFT_TENANT)-candidate"
+        New-Item -ItemType Directory -Path $candidateDirectory -Force | Out-Null
+        $candidatePath = Join-Path $candidateDirectory $candidateName
+        if (Test-Path -LiteralPath $candidatePath) {
+            throw 'Candidate changelog already exists; use a fresh output directory.'
+        }
+        $commands += [pscustomobject]@{
+            name = 'diff-changelog'
+            arguments = @('diff-changelog', "--changelog-file=$candidatePath",
+                "--reference-url=offline:mssql?snapshot=$snapshotUrlPath",
+                "--reference-schemas=$referenceSchemas", "--schemas=$schemas",
+                '--include-schema=true', "--output-schemas=$schemas",
+                '--report-enabled=false', "--diff-types=$($env:DRIFT_TYPES)")
+        }
+    }
     $previousErrorPreference = $ErrorActionPreference
     Write-DriftLog "Launching Liquibase $($result.operation). Full execution log: $logPath"
     $logWriter = [System.IO.StreamWriter]::new($logPath, $false, [System.Text.Encoding]::UTF8)
     Push-Location -LiteralPath $outputDirectory
     try {
         $ErrorActionPreference = 'Continue'
-        $LASTEXITCODE = $null
-        & $liquibase @arguments 2>&1 | ForEach-Object {
-            $logWriter.WriteLine($_.ToString())
-            $logWriter.Flush()
-            Write-DriftLog $_.ToString()
+        foreach ($command in $commands) {
+            Write-DriftLog "Running $($command.name). Candidate generation does not apply changes."
+            $logWriter.WriteLine("Command: $($command.name)")
+            $LASTEXITCODE = $null
+            $commandArguments = $command.arguments
+            & $liquibase @commandArguments 2>&1 | ForEach-Object {
+                $logWriter.WriteLine($_.ToString())
+                $logWriter.Flush()
+                Write-DriftLog $_.ToString()
+            }
+            $liquibaseExitCode = $LASTEXITCODE
+            Write-DriftLog "Liquibase exit code: $liquibaseExitCode ($($command.name))"
+            if ($liquibaseExitCode -ne 0) {
+                throw "Liquibase returned exit code $liquibaseExitCode during $($command.name); inspect the restricted execution log."
+            }
         }
-        $liquibaseExitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousErrorPreference
         $logWriter.Dispose()
@@ -136,6 +165,15 @@ try {
             throw 'A required drift report is missing; check Secure licensing and version support.'
         }
         $result.report = $reportName
+        $candidate = New-Object System.Xml.XmlDocument
+        $candidate.XmlResolver = $null
+        $candidate.Load($candidatePath)
+        if ($candidate.DocumentElement.LocalName -ne 'databaseChangeLog') {
+            throw 'Generated candidate is not a Liquibase XML changelog.'
+        }
+        $result.candidateChangelog = $candidateName
+        $result.candidateSha256 = (Get-FileHash -LiteralPath $candidatePath -Algorithm SHA256).Hash
+        Write-DriftLog "Candidate for DBA review: $candidatePath. SHA-256: $($result.candidateSha256). NOT APPROVED for deployment."
         $result.status = 'COMPLETED_REVIEW_REQUIRED'
     }
 } catch {
