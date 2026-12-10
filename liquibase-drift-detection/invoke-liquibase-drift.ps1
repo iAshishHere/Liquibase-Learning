@@ -172,7 +172,24 @@ try {
         $result.report = $reportName
         $candidate = New-Object System.Xml.XmlDocument
         $candidate.XmlResolver = $null
-        $candidate.Load($candidatePath)
+        $candidateXml = [System.IO.File]::ReadAllText($candidatePath)
+        $xml11Declaration = '^(<\?xml\s+version\s*=\s*["''])1\.1(["''])'
+        if ($candidateXml -match $xml11Declaration) {
+            $candidateXml = [regex]::Replace($candidateXml, $xml11Declaration, '${1}1.0${2}')
+            Write-DriftLog 'Validating XML 1.1 candidate using a declaration-normalized in-memory copy; artifact remains unchanged.'
+        }
+        $readerSettings = New-Object System.Xml.XmlReaderSettings
+        $readerSettings.CheckCharacters = $true
+        $readerSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $readerSettings.XmlResolver = $null
+        $candidateTextReader = New-Object System.IO.StringReader($candidateXml)
+        $candidateReader = [System.Xml.XmlReader]::Create($candidateTextReader, $readerSettings)
+        try {
+            $candidate.Load($candidateReader)
+        } finally {
+            $candidateReader.Dispose()
+            $candidateTextReader.Dispose()
+        }
         if ($candidate.DocumentElement.LocalName -ne 'databaseChangeLog') {
             throw 'Generated candidate is not a Liquibase XML changelog.'
         }
