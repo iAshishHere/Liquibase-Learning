@@ -89,14 +89,19 @@ try {
             throw 'The production snapshot hash does not match the capture record.'
         }
         Write-DriftLog "Production baseline identity and SHA-256 verified. Diff types: $($env:DRIFT_TYPES)"
-        $snapshotUrlPath = $snapshotPath.Replace('\', '/')
+        $baselineSearchPath = (Resolve-Path -LiteralPath $env:DRIFT_BASELINE_DIRECTORY).Path
+        $snapshotUrlPath = [System.IO.Path]::GetFileName($snapshotPath)
+        if ($baselineSearchPath.Contains(',')) {
+            throw 'The baseline directory cannot contain a Liquibase search-path separator.'
+        }
         if ($snapshotUrlPath -match '[?&#]') {
             throw 'The snapshot directory cannot contain offline-URL query delimiters.'
         }
+        Write-DriftLog "Offline snapshot resource: $snapshotUrlPath. Search directory: $baselineSearchPath"
         $reportName = "$($env:DRIFT_TENANT)-drift.html"
         $textPath = Join-Path $outputDirectory "$($env:DRIFT_TENANT)-drift.txt"
         $arguments = @(
-            "--output-file=$textPath", 'diff',
+            "--search-path=$baselineSearchPath", "--output-file=$textPath", 'diff',
             "--reference-url=offline:mssql?snapshot=$snapshotUrlPath",
             "--reference-schemas=$referenceSchemas",
             "--schemas=$schemas", "--diff-types=$($env:DRIFT_TYPES)",
@@ -114,7 +119,7 @@ try {
         }
         $commands += [pscustomobject]@{
             name = 'diff-changelog'
-            arguments = @('diff-changelog', "--changelog-file=$candidatePath",
+            arguments = @("--search-path=$baselineSearchPath", 'diff-changelog', "--changelog-file=$candidatePath",
                 "--reference-url=offline:mssql?snapshot=$snapshotUrlPath",
                 "--reference-schemas=$referenceSchemas", "--schemas=$schemas",
                 '--include-schema=true', "--output-schemas=$schemas",
