@@ -36,187 +36,285 @@ parameters:
     displayName: Notify Teams using LB_TEAM_WEBHOOK
     type: boolean
     default: false
+  - name: applyLowerEnvironmentChanges
+    displayName: Apply reconciliation changelogs to selected lower environments
+    type: string
+    default: No
+    values:
+      - Yes
+      - No
 
 variables:
   - group: VG-XCHANGE-SHARED
   - name: liquibaseInstallDir
     value: '$(Agent.TempDirectory)\liquibase'
 
-jobs:
-  - job: Capture_PROD
-    displayName: 'Drift: capture PROD EJ and MT baselines'
-    timeoutInMinutes: 90
-    variables:
-      - group: VG-PROD
-      - name: driftDirectory
-        value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-PROD-$(System.JobAttempt)'
-    steps:
-      - checkout: self
-        fetchDepth: 1
-        fetchTags: false
-      - template: adoTemplates/steps/steps-install-java.yml
-      - template: adoTemplates/steps/steps-install-liquibase.yml
-        parameters:
-          liquibaseInstallDir: $(liquibaseInstallDir)
-          liquibaseVersion: $(LIQUIBASE_VERSION)
-      - template: adoTemplates/steps/steps-liquibase-drift.yml
-        parameters:
-          operation: snapshot
-          tenantLabel: Multi-Tenant-MT
-          dbUrl: $(MT_DB_URL)
-          dbUsername: $(MT_DB_USERNAME)
-          dbPassword: $(MT_DB_PASSWORD)
-          schemas: ${{ parameters.productionSchemas }}
-          outputDirectory: $(driftDirectory)
-          liquibaseInstallDir: $(liquibaseInstallDir)
-      - ${{ if or(containsValue(parameters.environments, 'QARELEASE'), containsValue(parameters.environments, 'UAT')) }}:
-        - template: adoTemplates/steps/steps-liquibase-drift.yml
-          parameters:
-            operation: snapshot
-            tenantLabel: Single-Tenant-EJ
-            dbUrl: $(EJ_DB_URL)
-            dbUsername: $(EJ_DB_USERNAME)
-            dbPassword: $(EJ_DB_PASSWORD)
-            schemas: ${{ parameters.productionSchemas }}
-            outputDirectory: $(driftDirectory)
-            liquibaseInstallDir: $(liquibaseInstallDir)
-      - task: PublishPipelineArtifact@1
-        condition: always()
-        displayName: Publish production baselines and capture results
-        inputs:
-          targetPath: $(driftDirectory)
-          artifact: Drift-PROD-Baselines
-      - task: PowerShell@2
-        inputs:
-          targetType: inline
-          script: |
-            Remove-Item -LiteralPath $env:DRIFT_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
-        displayName: Clean production drift workspace
-        condition: always()
-        env:
-          DRIFT_DIRECTORY: $(driftDirectory)
-
-  - ${{ each environment in parameters.environments }}:
-    - job: Drift_${{ environment }}
-      displayName: 'Drift: PROD vs ${{ environment }}'
-      dependsOn: Capture_PROD
-      condition: succeeded()
-      timeoutInMinutes: 90
-      variables:
-        - group: VG-${{ upper(environment) }}
-        - name: driftDirectory
-          value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-${{ environment }}-$(System.JobAttempt)'
-      steps:
-        - checkout: self
-          fetchDepth: 1
-          fetchTags: false
-        - template: adoTemplates/steps/steps-install-java.yml
-        - template: adoTemplates/steps/steps-install-liquibase.yml
-          parameters:
-            liquibaseInstallDir: $(liquibaseInstallDir)
-            liquibaseVersion: $(LIQUIBASE_VERSION)
-        - task: DownloadPipelineArtifact@2
-          displayName: Download this run's immutable production baselines
-          inputs:
-            buildType: current
-            artifactName: Drift-PROD-Baselines
-            targetPath: '$(driftDirectory)\baseline'
-        - template: adoTemplates/steps/steps-liquibase-drift.yml
-          parameters:
-            operation: diff
-            tenantLabel: Multi-Tenant-MT
-            environmentName: ${{ environment }}
-            dbUrl: $(MT_DB_URL)
-            dbUsername: $(MT_DB_USERNAME)
-            dbPassword: $(MT_DB_PASSWORD)
-            schemas: ${{ parameters.targetSchemas }}
-            referenceSchemas: ${{ parameters.productionSchemas }}
-            diffTypes: ${{ parameters.diffTypes }}
-            baselineDirectory: '$(driftDirectory)\baseline'
-            outputDirectory: '$(driftDirectory)\reports'
-            liquibaseInstallDir: $(liquibaseInstallDir)
-        - ${{ if or(eq(environment, 'QARELEASE'), eq(environment, 'UAT')) }}:
+stages:
+  - stage: Drift_Detection
+    displayName: "Drift Detection and Summary"
+    jobs:
+      - job: Capture_PROD
+        displayName: 'Drift: capture PROD EJ and MT baselines'
+        timeoutInMinutes: 90
+        variables:
+          - group: VG-UAT
+          - name: driftDirectory
+            value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-PROD-$(System.JobAttempt)'
+        steps:
+          - checkout: self
+            fetchDepth: 1
+            fetchTags: false
+            fetchFilter: blob:none
+            sparseCheckoutDirectories: src/DATABASE/LB
+          - template: adoTemplates/steps/steps-install-java.yml
+          - template: adoTemplates/steps/steps-install-liquibase.yml
+            parameters:
+              liquibaseInstallDir: $(liquibaseInstallDir)
+              liquibaseVersion: $(LIQUIBASE_VERSION)
           - template: adoTemplates/steps/steps-liquibase-drift.yml
             parameters:
-              operation: diff
-              tenantLabel: Single-Tenant-EJ
-              environmentName: ${{ environment }}
-              dbUrl: $(EJ_DB_URL)
-              dbUsername: $(EJ_DB_USERNAME)
-              dbPassword: $(EJ_DB_PASSWORD)
-              schemas: ${{ parameters.targetSchemas }}
-              referenceSchemas: ${{ parameters.productionSchemas }}
-              diffTypes: ${{ parameters.diffTypes }}
-              baselineDirectory: '$(driftDirectory)\baseline'
-              outputDirectory: '$(driftDirectory)\reports'
+              operation: snapshot
+              tenantLabel: Multi-Tenant-MT
+              dbUrl: $(MT_DB_URL)
+              dbUsername: $(MT_DB_USERNAME)
+              dbPassword: $(MT_DB_PASSWORD)
+              schemas: ${{ parameters.productionSchemas }}
+              outputDirectory: $(driftDirectory)
               liquibaseInstallDir: $(liquibaseInstallDir)
-        - task: PublishPipelineArtifact@1
-          condition: always()
-          displayName: Publish drift reports and comparison results
-          inputs:
-            targetPath: '$(driftDirectory)\reports'
-            artifact: Drift-${{ environment }}
-        - task: PowerShell@2
-          inputs:
-            targetType: inline
-            script: |
-              Remove-Item -LiteralPath $env:DRIFT_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
-          displayName: Clean lower-environment drift workspace
-          condition: always()
-          env:
-            DRIFT_DIRECTORY: $(driftDirectory)
+          - ${{ if or(containsValue(parameters.environments, 'QARELEASE'), containsValue(parameters.environments, 'UAT')) }}:
+            - template: adoTemplates/steps/steps-liquibase-drift.yml
+              parameters:
+                operation: snapshot
+                tenantLabel: Single-Tenant-EJ
+                dbUrl: $(EJ_DB_URL)
+                dbUsername: $(EJ_DB_USERNAME)
+                dbPassword: $(EJ_DB_PASSWORD)
+                schemas: ${{ parameters.productionSchemas }}
+                outputDirectory: $(driftDirectory)
+                liquibaseInstallDir: $(liquibaseInstallDir)
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            displayName: Publish production baselines and capture results
+            inputs:
+              targetPath: $(driftDirectory)
+              artifact: Drift-PROD-Baselines
+          - task: PowerShell@2
+            inputs:
+              targetType: inline
+              script: |
+                Remove-Item -LiteralPath $env:DRIFT_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
+            displayName: Clean production drift workspace
+            condition: always()
+            env:
+              DRIFT_DIRECTORY: $(driftDirectory)
 
-  - job: Summarize_Drift
-    displayName: 'Drift: consolidated summary and notification'
-    dependsOn:
-      - Capture_PROD
       - ${{ each environment in parameters.environments }}:
-        - Drift_${{ environment }}
-    condition: always()
-    variables:
-      - name: summaryDirectory
-        value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-summary-$(System.JobAttempt)'
-    steps:
-      - checkout: self
-        fetchDepth: 1
-        fetchTags: false
-      - task: PowerShell@2
-        inputs:
-          targetType: inline
-          script: |
-            New-Item -ItemType Directory -Path $env:SUMMARY_DIRECTORY -Force | Out-Null
-        displayName: Initialize summary workspace
-        env:
-          SUMMARY_DIRECTORY: $(summaryDirectory)
-      - task: DownloadPipelineArtifact@2
-        displayName: Collect available baseline and comparison results
-        inputs:
-          buildType: current
-          patterns: '**/*'
-          targetPath: $(summaryDirectory)
-      - task: PowerShell@2
-        inputs:
-          targetType: filePath
-          filePath: '$(Build.SourcesDirectory)/xchnage/scripts/summarize-drift.ps1'
-        condition: succeededOrFailed()
-        displayName: Summarize and assert comparison completeness
-        env:
-          SUMMARY_DIRECTORY: $(summaryDirectory)
-          TARGET_ENVIRONMENTS: ${{ convertToJson(parameters.environments) }}
-      - task: PublishPipelineArtifact@1
+        - job: Drift_${{ environment }}
+          displayName: 'Drift: PROD vs ${{ environment }}'
+          dependsOn: Capture_PROD
+          condition: succeeded()
+          timeoutInMinutes: 90
+          variables:
+            - group: VG-${{ upper(environment) }}
+            - name: driftDirectory
+              value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-${{ environment }}-$(System.JobAttempt)'
+          steps:
+            - checkout: self
+              fetchDepth: 1
+              fetchTags: false
+              fetchFilter: blob:none
+              sparseCheckoutDirectories: src/DATABASE/LB
+            - template: adoTemplates/steps/steps-install-java.yml
+            - template: adoTemplates/steps/steps-install-liquibase.yml
+              parameters:
+                liquibaseInstallDir: $(liquibaseInstallDir)
+                liquibaseVersion: $(LIQUIBASE_VERSION)
+            - task: DownloadPipelineArtifact@2
+              displayName: Download this run's immutable production baselines
+              inputs:
+                buildType: current
+                artifactName: Drift-PROD-Baselines
+                targetPath: '$(driftDirectory)\baseline'
+            - template: adoTemplates/steps/steps-liquibase-drift.yml
+              parameters:
+                operation: diff
+                tenantLabel: Multi-Tenant-MT
+                environmentName: ${{ environment }}
+                dbUrl: $(MT_DB_URL)
+                dbUsername: $(MT_DB_USERNAME)
+                dbPassword: $(MT_DB_PASSWORD)
+                schemas: ${{ parameters.targetSchemas }}
+                referenceSchemas: ${{ parameters.productionSchemas }}
+                diffTypes: ${{ parameters.diffTypes }}
+                baselineDirectory: '$(driftDirectory)\baseline'
+                outputDirectory: '$(driftDirectory)\reports'
+                liquibaseInstallDir: $(liquibaseInstallDir)
+            - ${{ if or(eq(environment, 'QARELEASE'), eq(environment, 'UAT')) }}:
+              - template: adoTemplates/steps/steps-liquibase-drift.yml
+                parameters:
+                  operation: diff
+                  tenantLabel: Single-Tenant-EJ
+                  environmentName: ${{ environment }}
+                  dbUrl: $(EJ_DB_URL)
+                  dbUsername: $(EJ_DB_USERNAME)
+                  dbPassword: $(EJ_DB_PASSWORD)
+                  schemas: ${{ parameters.targetSchemas }}
+                  referenceSchemas: ${{ parameters.productionSchemas }}
+                  diffTypes: ${{ parameters.diffTypes }}
+                  baselineDirectory: '$(driftDirectory)\baseline'
+                  outputDirectory: '$(driftDirectory)\reports'
+                  liquibaseInstallDir: $(liquibaseInstallDir)
+            - task: PublishPipelineArtifact@1
+              condition: always()
+              displayName: Publish drift reports and comparison results
+              inputs:
+                targetPath: '$(driftDirectory)\reports'
+                artifact: Drift-${{ environment }}
+            - task: PowerShell@2
+              inputs:
+                targetType: inline
+                script: |
+                  Remove-Item -LiteralPath $env:DRIFT_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
+              displayName: Clean lower-environment drift workspace
+              condition: always()
+              env:
+                DRIFT_DIRECTORY: $(driftDirectory)
+
+      - job: Summarize_Drift
+        displayName: 'Drift: consolidated summary and notification'
+        dependsOn:
+          - Capture_PROD
+          - ${{ each environment in parameters.environments }}:
+            - Drift_${{ environment }}
         condition: always()
-        displayName: Publish consolidated drift summary
-        inputs:
-          targetPath: $(summaryDirectory)
-          artifact: Drift-Summary
-      - ${{ if eq(parameters.notifyTeams, true) }}:
-        - template: adoTemplates/steps/steps-teamsNotification.yml
-      - task: PowerShell@2
-        inputs:
-          targetType: inline
-          script: |
-            Remove-Item -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
-        condition: always()
-        displayName: Clean drift summary workspace
-        env:
-          SUMMARY_DIRECTORY: $(summaryDirectory)
+        variables:
+          - name: summaryDirectory
+            value: '$(Agent.TempDirectory)\drift-$(Build.BuildId)-summary-$(System.JobAttempt)'
+        steps:
+          - checkout: self
+            fetchDepth: 1
+            fetchTags: false
+            fetchFilter: blob:none
+            sparseCheckoutDirectories: src/DATABASE/LB
+          - task: PowerShell@2
+            inputs:
+              targetType: inline
+              script: |
+                New-Item -ItemType Directory -Path $env:SUMMARY_DIRECTORY -Force | Out-Null
+            displayName: Initialize summary workspace
+            env:
+              SUMMARY_DIRECTORY: $(summaryDirectory)
+          - task: DownloadPipelineArtifact@2
+            displayName: Collect available baseline and comparison results
+            inputs:
+              buildType: current
+              patterns: '**/*'
+              targetPath: $(summaryDirectory)
+          - task: PowerShell@2
+            inputs:
+              targetType: filePath
+              filePath: '$(Build.SourcesDirectory)/src/DATABASE/LB/summarize-drift.ps1'
+            condition: succeededOrFailed()
+            displayName: Summarize and assert comparison completeness
+            env:
+              SUMMARY_DIRECTORY: $(summaryDirectory)
+              TARGET_ENVIRONMENTS: ${{ join(',', parameters.environments) }}
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            displayName: Publish consolidated drift summary
+            inputs:
+              targetPath: $(summaryDirectory)
+              artifact: Drift-Summary
+          - ${{ if eq(parameters.notifyTeams, true) }}:
+            - template: adoTemplates/steps/steps-teamsNotification.yml
+          - task: PowerShell@2
+            inputs:
+              targetType: inline
+              script: |
+                Remove-Item -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
+            condition: always()
+            displayName: Clean drift summary workspace
+            env:
+              SUMMARY_DIRECTORY: $(summaryDirectory)
+
+  - ${{ each environment in parameters.environments }}:
+    - stage: Apply_Reconciliation_${{ environment }}
+      displayName: 'Apply Reconciliation: ${{ environment }}'
+      dependsOn: Drift_Detection
+      condition: and(succeeded(), eq('${{ parameters.applyLowerEnvironmentChanges }}', 'Yes'))
+      jobs:
+        - deployment: Apply_${{ environment }}
+          displayName: 'Update: ${{ environment }} databases'
+          condition: succeeded()
+          environment: Drift-Detection-Gate
+          timeoutInMinutes: 90
+          variables:
+            - group: VG-${{ upper(environment) }}
+            - name: updateDirectory
+              value: '$(Agent.TempDirectory)\update-$(Build.BuildId)-${{ environment }}-$(System.JobAttempt)'
+          strategy:
+            runOnce:
+              preDeploy:
+                pool: server
+                steps:
+                  - task: ManualValidation@0
+                    displayName: 'Approve Liquibase changes for ${{ environment }}'
+                    timeoutInMinutes: 1440
+                    inputs:
+                      notifyUsers: ''
+                      instructions: 'Review the Drift-${{ environment }} reports and reconciliation changelog before approving database changes. Reject or cancel if the changes are destructive, incomplete, or not approved by the DBA.'
+                      onTimeout: reject
+              deploy:
+                steps:
+                  - checkout: self
+                    fetchDepth: 1
+                    fetchTags: false
+                    fetchFilter: blob:none
+                    sparseCheckoutDirectories: src/DATABASE/LB
+                  - template: adoTemplates/steps/steps-install-java.yml
+                  - template: adoTemplates/steps/steps-install-liquibase.yml
+                    parameters:
+                      liquibaseInstallDir: $(liquibaseInstallDir)
+                      liquibaseVersion: $(LIQUIBASE_VERSION)
+                  - task: DownloadPipelineArtifact@2
+                    displayName: Download reconciliation changelog for ${{ environment }}
+                    inputs:
+                      buildType: current
+                      artifactName: Drift-${{ environment }}
+                      targetPath: $(updateDirectory)
+                  - template: adoTemplates/steps/steps-liquibase-drift-update.yml
+                    parameters:
+                      environmentName: ${{ environment }}
+                      tenantLabel: Multi-Tenant-MT
+                      dbUrl: $(MT_DB_URL)
+                      dbUsername: $(MT_DB_USERNAME)
+                      dbPassword: $(MT_DB_PASSWORD)
+                      changelogFile: '$(updateDirectory)\Multi-Tenant-MT-candidate\${{ environment }}-Multi-Tenant-MT-reconciliation.xml'
+                      liquibaseInstallDir: $(liquibaseInstallDir)
+                      updateOutputDirectory: '$(updateDirectory)\update-results'
+                  - ${{ if or(eq(environment, 'QARELEASE'), eq(environment, 'UAT')) }}:
+                    - template: adoTemplates/steps/steps-liquibase-drift-update.yml
+                      parameters:
+                        environmentName: ${{ environment }}
+                        tenantLabel: Single-Tenant-EJ
+                        dbUrl: $(EJ_DB_URL)
+                        dbUsername: $(EJ_DB_USERNAME)
+                        dbPassword: $(EJ_DB_PASSWORD)
+                        changelogFile: '$(updateDirectory)\Single-Tenant-EJ-candidate\${{ environment }}-Single-Tenant-EJ-reconciliation.xml'
+                        liquibaseInstallDir: $(liquibaseInstallDir)
+                        updateOutputDirectory: '$(updateDirectory)\update-results'
+                  - task: PublishPipelineArtifact@1
+                    condition: always()
+                    displayName: Publish lower-environment update results
+                    inputs:
+                      targetPath: '$(updateDirectory)\update-results'
+                      artifact: Update-${{ environment }}
+                  - task: PowerShell@2
+                    inputs:
+                      targetType: inline
+                      script: |
+                        Remove-Item -LiteralPath $env:UPDATE_DIRECTORY -Recurse -Force -ErrorAction SilentlyContinue
+                    displayName: Clean lower-environment update workspace
+                    condition: always()
+                    env:
+                      UPDATE_DIRECTORY: $(updateDirectory)

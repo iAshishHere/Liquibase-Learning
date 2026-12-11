@@ -1,0 +1,34 @@
+parameters:
+  - name: environmentName
+    type: string
+  - name: tenantLabel
+    type: string
+  - name: dbUrl
+    type: string
+  - name: dbUsername
+    type: string
+  - name: dbPassword
+    type: string
+  - name: changelogFile
+    type: string
+  - name: liquibaseInstallDir
+    type: string
+  - name: updateOutputDirectory
+    type: string
+
+steps:
+  - task: PowerShell@2
+    displayName: 'Update: ${{ parameters.environmentName }} / ${{ parameters.tenantLabel }}'
+    inputs:
+      targetType: filePath
+      filePath: '$(Build.SourcesDirectory)/src/DATABASE/LB/invoke-liquibase-drift-update.ps1'
+    env:
+      LIQUIBASE_COMMAND_URL: ${{ parameters.dbUrl }}
+      LIQUIBASE_COMMAND_USERNAME: ${{ parameters.dbUsername }}
+      LIQUIBASE_COMMAND_PASSWORD: ${{ parameters.dbPassword }}
+      LIQUIBASE_LICENSE_KEY: $(LIQUIBASE_LICENSE_KEY)
+      UPDATE_ENVIRONMENT: ${{ parameters.environmentName }}
+      UPDATE_TENANT: ${{ parameters.tenantLabel }}
+      UPDATE_CHANGELOG: ${{ parameters.changelogFile }}
+      UPDATE_INSTALL_DIRECTORY: ${{ parameters.liquibaseInstallDir }}
+      UPDATE_OUTPUT_DIRECTORY: ${{ parameters.updateOutputDirectory }}

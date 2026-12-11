@@ -1,5 +1,13 @@
 $ErrorActionPreference = 'Stop'
-$environments = @(ConvertFrom-Json $env:TARGET_ENVIRONMENTS)
+$targetEnvironments = $env:TARGET_ENVIRONMENTS
+if ($targetEnvironments.TrimStart().StartsWith('[')) {
+    $environments = @((ConvertFrom-Json $targetEnvironments) | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ })
+} else {
+    $environments = @($targetEnvironments.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+if ($environments.Count -eq 0) {
+    throw 'No lower environments were selected.'
+}
 Write-Host "Summary | Starting drift summary. Directory: $env:SUMMARY_DIRECTORY"
 Write-Host "Summary | Selected environments: $($environments -join ', ')"
 $invalidResults = @()
