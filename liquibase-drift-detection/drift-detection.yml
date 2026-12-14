@@ -30,8 +30,33 @@ parameters:
     default: dbo
   - name: diffTypes
     displayName: Object types verified for the installed engine and Secure edition
-    type: string
-    default: tables,columns,primarykeys,foreignkeys,uniqueconstraints,indexes,sequences,views,checkconstraints,storedprocedures,functions,triggers
+    type: stringList
+    default:
+      - tables
+      - columns
+      - primarykeys
+      - foreignkeys
+      - uniqueconstraints
+      - indexes
+      - sequences
+      - views
+      - checkconstraints
+      - storedprocedures
+      - functions
+      - triggers
+    values:
+      - tables
+      - columns
+      - primarykeys
+      - foreignkeys
+      - uniqueconstraints
+      - indexes
+      - sequences
+      - views
+      - checkconstraints
+      - storedprocedures
+      - functions
+      - triggers
   - name: notifyTeams
     displayName: Notify Teams using LB_TEAM_WEBHOOK
     type: boolean
@@ -145,7 +170,7 @@ stages:
                 dbPassword: $(MT_DB_PASSWORD)
                 schemas: ${{ parameters.targetSchemas }}
                 referenceSchemas: ${{ parameters.productionSchemas }}
-                diffTypes: ${{ parameters.diffTypes }}
+                diffTypes: ${{ join(',', parameters.diffTypes) }}
                 baselineDirectory: '$(driftDirectory)\baseline'
                 outputDirectory: '$(driftDirectory)\reports'
                 liquibaseInstallDir: $(liquibaseInstallDir)
@@ -160,7 +185,7 @@ stages:
                   dbPassword: $(EJ_DB_PASSWORD)
                   schemas: ${{ parameters.targetSchemas }}
                   referenceSchemas: ${{ parameters.productionSchemas }}
-                  diffTypes: ${{ parameters.diffTypes }}
+                  diffTypes: ${{ join(',', parameters.diffTypes) }}
                   baselineDirectory: '$(driftDirectory)\baseline'
                   outputDirectory: '$(driftDirectory)\reports'
                   liquibaseInstallDir: $(liquibaseInstallDir)
