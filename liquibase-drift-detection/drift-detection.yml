@@ -5,21 +5,35 @@ pool:
   name: Xchange-Release
 
 parameters:
-  - name: environments
-    displayName: Lower environments to compare with PROD
+  - name: sourceTenants
+    displayName: Production source tenants
     type: stringList
     default:
-      - QAPROD
-      - QARELEASE
-      - QASOW
-      - UAT
-      - Stage
+      - Single Tenant
+      - Multi Tenant
     values:
-      - QAPROD
-      - QARELEASE
-      - QASOW
-      - UAT
-      - Stage
+      - Single Tenant
+      - Multi Tenant
+  - name: lowerDatabases
+    displayName: Lower environment databases to compare with PROD
+    # QARELEASE and UAT support both tenant types; QAPROD, QASOW, and Stage are multi-tenant only.
+    type: stringList
+    default:
+      - 'QARELEASE (Single Tenant)'
+      - 'QARELEASE (Multi Tenant)'
+      - 'UAT (Single Tenant)'
+      - 'UAT (Multi Tenant)'
+      - 'QAPROD (Multi Tenant)'
+      - 'QASOW (Multi Tenant)'
+      - 'Stage (Multi Tenant)'
+    values:
+      - 'QARELEASE (Single Tenant)'
+      - 'QARELEASE (Multi Tenant)'
+      - 'UAT (Single Tenant)'
+      - 'UAT (Multi Tenant)'
+      - 'QAPROD (Multi Tenant)'
+      - 'QASOW (Multi Tenant)'
+      - 'Stage (Multi Tenant)'
   - name: productionSchemas
     displayName: Production application schemas (comma-separated)
     type: string
@@ -79,7 +93,7 @@ stages:
     displayName: "Drift Detection and Summary"
     jobs:
       - job: Capture_PROD
-        displayName: 'Drift: capture PROD EJ and MT baselines'
+        displayName: 'Drift: capture selected PROD baselines'
         timeoutInMinutes: 90
         variables:
           - group: VG-UAT
@@ -91,22 +105,63 @@ stages:
             fetchTags: false
             fetchFilter: blob:none
             sparseCheckoutDirectories: src/DATABASE/LB
+          - task: PowerShell@2
+            displayName: Validate production and lower environment selections
+            inputs:
+              targetType: inline
+              script: |
+                New-Item -ItemType Directory -Path $env:DRIFT_DIRECTORY -Force | Out-Null
+                $sourceTenants = @(($env:SOURCE_TENANTS -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                $lowerDatabases = @(($env:TARGET_DATABASES -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                if ($sourceTenants.Count -eq 0 -or @($sourceTenants | Where-Object { $_ -notin @('Single Tenant', 'Multi Tenant') }).Count -gt 0) {
+                    throw 'Select at least one valid production source tenant: Single Tenant or Multi Tenant.'
+                }
+                if (@($sourceTenants | Select-Object -Unique).Count -ne $sourceTenants.Count) {
+                    throw 'Duplicate production source tenants were selected.'
+                }
+                if ($lowerDatabases.Count -eq 0) {
+                    throw 'Select at least one lower environment database.'
+                }
+                $validLowerDatabases = @(
+                    'QARELEASE (Single Tenant)', 'QARELEASE (Multi Tenant)',
+                    'UAT (Single Tenant)', 'UAT (Multi Tenant)',
+                    'QAPROD (Multi Tenant)', 'QASOW (Multi Tenant)', 'Stage (Multi Tenant)'
+                )
+                $invalidLowerDatabases = @($lowerDatabases | Where-Object { $_ -notin $validLowerDatabases })
+                if ($invalidLowerDatabases.Count -gt 0) {
+                    throw "Unsupported lower environment databases: $($invalidLowerDatabases -join ', ')."
+                }
+                if (@($lowerDatabases | Select-Object -Unique).Count -ne $lowerDatabases.Count) {
+                    throw 'Duplicate lower environment databases were selected.'
+                }
+                $incompatibleLowerDatabases = @($lowerDatabases | Where-Object {
+                    ($_ -match '\(Single Tenant\)$' -and $sourceTenants -notcontains 'Single Tenant') -or
+                    ($_ -match '\(Multi Tenant\)$' -and $sourceTenants -notcontains 'Multi Tenant')
+                })
+                if ($incompatibleLowerDatabases.Count -gt 0) {
+                    throw "The selected lower tenant types must also be selected for PROD. Incompatible lower databases: $($incompatibleLowerDatabases -join ', ')."
+                }
+            env:
+              SOURCE_TENANTS: ${{ join(',', parameters.sourceTenants) }}
+              TARGET_DATABASES: ${{ join(',', parameters.lowerDatabases) }}
+              DRIFT_DIRECTORY: $(driftDirectory)
           - template: adoTemplates/steps/steps-install-java.yml
           - template: adoTemplates/steps/steps-install-liquibase.yml
             parameters:
               liquibaseInstallDir: $(liquibaseInstallDir)
               liquibaseVersion: $(LIQUIBASE_VERSION)
-          - template: adoTemplates/steps/steps-liquibase-drift.yml
-            parameters:
-              operation: snapshot
-              tenantLabel: Multi-Tenant-MT
-              dbUrl: $(MT_DB_URL)
-              dbUsername: $(MT_DB_USERNAME)
-              dbPassword: $(MT_DB_PASSWORD)
-              schemas: ${{ parameters.productionSchemas }}
-              outputDirectory: $(driftDirectory)
-              liquibaseInstallDir: $(liquibaseInstallDir)
-          - ${{ if or(containsValue(parameters.environments, 'QARELEASE'), containsValue(parameters.environments, 'UAT')) }}:
+          - ${{ if containsValue(parameters.sourceTenants, 'Multi Tenant') }}:
+            - template: adoTemplates/steps/steps-liquibase-drift.yml
+              parameters:
+                operation: snapshot
+                tenantLabel: Multi-Tenant-MT
+                dbUrl: $(MT_DB_URL)
+                dbUsername: $(MT_DB_USERNAME)
+                dbPassword: $(MT_DB_PASSWORD)
+                schemas: ${{ parameters.productionSchemas }}
+                outputDirectory: $(driftDirectory)
+                liquibaseInstallDir: $(liquibaseInstallDir)
+          - ${{ if containsValue(parameters.sourceTenants, 'Single Tenant') }}:
             - template: adoTemplates/steps/steps-liquibase-drift.yml
               parameters:
                 operation: snapshot
@@ -133,11 +188,11 @@ stages:
             env:
               DRIFT_DIRECTORY: $(driftDirectory)
 
-      - ${{ each environment in parameters.environments }}:
+      - ${{ each environment in split('QAPROD,QARELEASE,QASOW,UAT,Stage', ',') }}:
         - job: Drift_${{ environment }}
           displayName: 'Drift: PROD vs ${{ environment }}'
           dependsOn: Capture_PROD
-          condition: succeeded()
+          condition: and(succeeded(), ${{ or(containsValue(parameters.lowerDatabases, format('{0} (Single Tenant)', environment)), containsValue(parameters.lowerDatabases, format('{0} (Multi Tenant)', environment))) }})
           timeoutInMinutes: 90
           variables:
             - group: VG-${{ upper(environment) }}
@@ -160,21 +215,22 @@ stages:
                 buildType: current
                 artifactName: Drift-PROD-Baselines
                 targetPath: '$(driftDirectory)\baseline'
-            - template: adoTemplates/steps/steps-liquibase-drift.yml
-              parameters:
-                operation: diff
-                tenantLabel: Multi-Tenant-MT
-                environmentName: ${{ environment }}
-                dbUrl: $(MT_DB_URL)
-                dbUsername: $(MT_DB_USERNAME)
-                dbPassword: $(MT_DB_PASSWORD)
-                schemas: ${{ parameters.targetSchemas }}
-                referenceSchemas: ${{ parameters.productionSchemas }}
-                diffTypes: ${{ join(',', parameters.diffTypes) }}
-                baselineDirectory: '$(driftDirectory)\baseline'
-                outputDirectory: '$(driftDirectory)\reports'
-                liquibaseInstallDir: $(liquibaseInstallDir)
-            - ${{ if or(eq(environment, 'QARELEASE'), eq(environment, 'UAT')) }}:
+            - ${{ if and(containsValue(parameters.sourceTenants, 'Multi Tenant'), containsValue(parameters.lowerDatabases, format('{0} (Multi Tenant)', environment))) }}:
+              - template: adoTemplates/steps/steps-liquibase-drift.yml
+                parameters:
+                  operation: diff
+                  tenantLabel: Multi-Tenant-MT
+                  environmentName: ${{ environment }}
+                  dbUrl: $(MT_DB_URL)
+                  dbUsername: $(MT_DB_USERNAME)
+                  dbPassword: $(MT_DB_PASSWORD)
+                  schemas: ${{ parameters.targetSchemas }}
+                  referenceSchemas: ${{ parameters.productionSchemas }}
+                  diffTypes: ${{ join(',', parameters.diffTypes) }}
+                  baselineDirectory: '$(driftDirectory)\baseline'
+                  outputDirectory: '$(driftDirectory)\reports'
+                  liquibaseInstallDir: $(liquibaseInstallDir)
+            - ${{ if and(containsValue(parameters.sourceTenants, 'Single Tenant'), containsValue(parameters.lowerDatabases, format('{0} (Single Tenant)', environment))) }}:
               - template: adoTemplates/steps/steps-liquibase-drift.yml
                 parameters:
                   operation: diff
@@ -209,7 +265,7 @@ stages:
         displayName: 'Drift: consolidated summary and notification'
         dependsOn:
           - Capture_PROD
-          - ${{ each environment in parameters.environments }}:
+          - ${{ each environment in split('QAPROD,QARELEASE,QASOW,UAT,Stage', ',') }}:
             - Drift_${{ environment }}
         condition: always()
         variables:
@@ -243,7 +299,8 @@ stages:
             displayName: Summarize and assert comparison completeness
             env:
               SUMMARY_DIRECTORY: $(summaryDirectory)
-              TARGET_ENVIRONMENTS: ${{ join(',', parameters.environments) }}
+              TARGET_DATABASES: ${{ join(',', parameters.lowerDatabases) }}
+              SOURCE_TENANTS: ${{ join(',', parameters.sourceTenants) }}
           - task: PublishPipelineArtifact@1
             condition: always()
             displayName: Publish consolidated drift summary
@@ -262,11 +319,11 @@ stages:
             env:
               SUMMARY_DIRECTORY: $(summaryDirectory)
 
-  - ${{ each environment in parameters.environments }}:
+  - ${{ each environment in split('QAPROD,QARELEASE,QASOW,UAT,Stage', ',') }}:
     - stage: Apply_Reconciliation_${{ environment }}
       displayName: 'Apply Reconciliation: ${{ environment }}'
       dependsOn: Drift_Detection
-      condition: and(succeeded(), eq('${{ parameters.applyLowerEnvironmentChanges }}', 'Yes'))
+      condition: and(succeeded(), eq('${{ parameters.applyLowerEnvironmentChanges }}', 'Yes'), ${{ or(containsValue(parameters.lowerDatabases, format('{0} (Single Tenant)', environment)), containsValue(parameters.lowerDatabases, format('{0} (Multi Tenant)', environment))) }})
       jobs:
         - deployment: Apply_${{ environment }}
           displayName: 'Update: ${{ environment }} databases'
@@ -307,17 +364,18 @@ stages:
                       buildType: current
                       artifactName: Drift-${{ environment }}
                       targetPath: $(updateDirectory)
-                  - template: adoTemplates/steps/steps-liquibase-drift-update.yml
-                    parameters:
-                      environmentName: ${{ environment }}
-                      tenantLabel: Multi-Tenant-MT
-                      dbUrl: $(MT_DB_URL)
-                      dbUsername: $(MT_DB_USERNAME)
-                      dbPassword: $(MT_DB_PASSWORD)
-                      changelogFile: '$(updateDirectory)\Multi-Tenant-MT-candidate\${{ environment }}-Multi-Tenant-MT-reconciliation.xml'
-                      liquibaseInstallDir: $(liquibaseInstallDir)
-                      updateOutputDirectory: '$(updateDirectory)\update-results'
-                  - ${{ if or(eq(environment, 'QARELEASE'), eq(environment, 'UAT')) }}:
+                  - ${{ if and(containsValue(parameters.sourceTenants, 'Multi Tenant'), containsValue(parameters.lowerDatabases, format('{0} (Multi Tenant)', environment))) }}:
+                    - template: adoTemplates/steps/steps-liquibase-drift-update.yml
+                      parameters:
+                        environmentName: ${{ environment }}
+                        tenantLabel: Multi-Tenant-MT
+                        dbUrl: $(MT_DB_URL)
+                        dbUsername: $(MT_DB_USERNAME)
+                        dbPassword: $(MT_DB_PASSWORD)
+                        changelogFile: '$(updateDirectory)\Multi-Tenant-MT-candidate\${{ environment }}-Multi-Tenant-MT-reconciliation.xml'
+                        liquibaseInstallDir: $(liquibaseInstallDir)
+                        updateOutputDirectory: '$(updateDirectory)\update-results'
+                  - ${{ if and(containsValue(parameters.sourceTenants, 'Single Tenant'), containsValue(parameters.lowerDatabases, format('{0} (Single Tenant)', environment))) }}:
                     - template: adoTemplates/steps/steps-liquibase-drift-update.yml
                       parameters:
                         environmentName: ${{ environment }}

@@ -1,15 +1,51 @@
 $ErrorActionPreference = 'Stop'
-$targetEnvironments = $env:TARGET_ENVIRONMENTS
-if ($targetEnvironments.TrimStart().StartsWith('[')) {
-    $environments = @((ConvertFrom-Json $targetEnvironments) | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ })
-} else {
-    $environments = @($targetEnvironments.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$sourceSelection = $env:SOURCE_TENANTS
+if ([string]::IsNullOrWhiteSpace($sourceSelection)) {
+    throw 'Select at least one production source tenant: Single Tenant or Multi Tenant.'
 }
-if ($environments.Count -eq 0) {
-    throw 'No lower environments were selected.'
+$sourceTenants = @($sourceSelection.Split(',') | ForEach-Object { $_.Trim() })
+if (@($sourceTenants | Where-Object { $_ -notin @('Single Tenant', 'Multi Tenant') }).Count -gt 0 -or
+    @($sourceTenants | Select-Object -Unique).Count -ne $sourceTenants.Count) {
+    throw 'SOURCE_TENANTS must contain Single Tenant, Multi Tenant, or both, without duplicates.'
+}
+$targetDatabaseSelection = $env:TARGET_DATABASES
+if ([string]::IsNullOrWhiteSpace($targetDatabaseSelection)) {
+    throw 'No lower environment databases were selected.'
+}
+$targetDatabaseNames = @($targetDatabaseSelection.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($targetDatabaseNames.Count -eq 0) {
+    throw 'No lower environment databases were selected.'
+}
+$lowerDatabaseMap = @{
+    'QARELEASE (Single Tenant)' = [pscustomobject]@{ environment = 'QARELEASE'; tenant = 'Single-Tenant-EJ' }
+    'QARELEASE (Multi Tenant)' = [pscustomobject]@{ environment = 'QARELEASE'; tenant = 'Multi-Tenant-MT' }
+    'UAT (Single Tenant)' = [pscustomobject]@{ environment = 'UAT'; tenant = 'Single-Tenant-EJ' }
+    'UAT (Multi Tenant)' = [pscustomobject]@{ environment = 'UAT'; tenant = 'Multi-Tenant-MT' }
+    'QAPROD (Multi Tenant)' = [pscustomobject]@{ environment = 'QAPROD'; tenant = 'Multi-Tenant-MT' }
+    'QASOW (Multi Tenant)' = [pscustomobject]@{ environment = 'QASOW'; tenant = 'Multi-Tenant-MT' }
+    'Stage (Multi Tenant)' = [pscustomobject]@{ environment = 'Stage'; tenant = 'Multi-Tenant-MT' }
+}
+if (@($targetDatabaseNames | Where-Object { -not $lowerDatabaseMap.ContainsKey($_) }).Count -gt 0) {
+    throw "Unsupported lower environment databases: $($targetDatabaseNames -join ', ')."
+}
+if (@($targetDatabaseNames | Select-Object -Unique).Count -ne $targetDatabaseNames.Count) {
+    throw 'Duplicate lower environment databases were selected.'
+}
+$targets = @($targetDatabaseNames | ForEach-Object { $lowerDatabaseMap[$_] })
+$incompatibleTargets = @($targetDatabaseNames | Where-Object {
+    $targetTenant = $lowerDatabaseMap[$_].tenant
+    ($targetTenant -eq 'Single-Tenant-EJ' -and $sourceTenants -notcontains 'Single Tenant') -or
+    ($targetTenant -eq 'Multi-Tenant-MT' -and $sourceTenants -notcontains 'Multi Tenant')
+})
+if ($incompatibleTargets.Count -gt 0) {
+    throw "The selected lower tenant types must also be selected for PROD. Incompatible lower databases: $($incompatibleTargets -join ', ')."
+}
+if ($targetDatabaseNames.Count -eq 0) {
+    throw 'No lower environment databases were selected.'
 }
 Write-Host "Summary | Starting drift summary. Directory: $env:SUMMARY_DIRECTORY"
-Write-Host "Summary | Selected environments: $($environments -join ', ')"
+Write-Host "Summary | Selected production source: $($sourceTenants -join ', ')"
+Write-Host "Summary | Selected lower databases: $($targetDatabaseNames -join ', ')"
 $invalidResults = @()
 $records = @(Get-ChildItem -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -File -Filter 'result-*.json' |
     ForEach-Object {
@@ -28,15 +64,17 @@ $records = @(Get-ChildItem -LiteralPath $env:SUMMARY_DIRECTORY -Recurse -File -F
         }
     })
 Write-Host "Summary | Loaded $($records.Count) valid result records; invalid files: $($invalidResults.Count)."
-$expected = @([pscustomobject]@{ environment = 'PROD'; tenant = 'Multi-Tenant-MT'; operation = 'snapshot' })
-if ($environments -contains 'QARELEASE' -or $environments -contains 'UAT') {
+$includeMT = $sourceTenants -contains 'Multi Tenant'
+$includeEJ = $sourceTenants -contains 'Single Tenant'
+$expected = @()
+if ($includeMT) {
+    $expected += [pscustomobject]@{ environment = 'PROD'; tenant = 'Multi-Tenant-MT'; operation = 'snapshot' }
+}
+if ($includeEJ) {
     $expected += [pscustomobject]@{ environment = 'PROD'; tenant = 'Single-Tenant-EJ'; operation = 'snapshot' }
 }
-foreach ($environment in $environments) {
-    $expected += [pscustomobject]@{ environment = $environment; tenant = 'Multi-Tenant-MT'; operation = 'diff' }
-    if ($environment -in @('QARELEASE', 'UAT')) {
-        $expected += [pscustomobject]@{ environment = $environment; tenant = 'Single-Tenant-EJ'; operation = 'diff' }
-    }
+foreach ($target in $targets) {
+    $expected += [pscustomobject]@{ environment = $target.environment; tenant = $target.tenant; operation = 'diff' }
 }
 $incomplete = $invalidResults.Count -gt 0
 $rows = @()
@@ -73,6 +111,7 @@ $summaryPath = Join-Path $env:SUMMARY_DIRECTORY 'drift-summary.md'
 $lines = @(
     '# Production-to-Lower Drift Summary', '',
     "Build: $env:BUILD_BUILDID", '',
+    "Production source: $($sourceTenants -join ', ')", '',
     '| Environment | Tenant | Operation | Status | Candidate Changelog |',
     '| --- | --- | --- | --- | --- |'
 )
