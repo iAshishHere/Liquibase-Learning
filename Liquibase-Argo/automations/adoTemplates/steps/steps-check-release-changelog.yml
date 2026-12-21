@@ -1,0 +1,54 @@
+parameters:
+  - name: releaseName
+    type: string
+
+steps:
+  - task: PowerShell@2
+    displayName: Check release name
+    inputs:
+      targetType: inline
+      script: |
+        $releaseName = $env:RELEASE_NAME
+        if ($releaseName -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+            throw 'Release folder name must start with a letter or digit and contain only letters, digits, dots, underscores, and hyphens.'
+        }
+    env:
+      RELEASE_NAME: ${{ parameters.releaseName }}
+
+  - task: PowerShell@2
+    displayName: Check release changelog
+    inputs:
+      targetType: inline
+      script: |
+        $releaseName = $env:RELEASE_NAME
+        $changelogFile = "Liquibase-Argo/Releases/$releaseName/changelog.xml"
+        $changelogPath = Join-Path $env:BUILD_SOURCESDIRECTORY $changelogFile
+        if (-not (Test-Path -LiteralPath $changelogPath -PathType Leaf)) {
+            throw "Release changelog not found: $changelogFile"
+        }
+        if ((Get-Item -LiteralPath $changelogPath).Length -eq 0) {
+            throw "Release changelog is empty: $changelogFile"
+        }
+
+        $settings = [System.Xml.XmlReaderSettings]::new()
+        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $reader = [System.Xml.XmlReader]::Create($changelogPath, $settings)
+        try {
+            $document = [System.Xml.XmlDocument]::new()
+            $document.XmlResolver = $null
+            $document.Load($reader)
+        }
+        finally {
+            $reader.Dispose()
+        }
+        $root = $document.DocumentElement
+        if ($null -eq $root -or $root.LocalName -cne 'databaseChangeLog' -or
+            $root.NamespaceURI -cne 'http://www.liquibase.org/xml/ns/dbchangelog') {
+            throw "Release changelog must have a Liquibase databaseChangeLog root element: $changelogFile"
+        }
+
+        Write-Host "Selected release changelog: $changelogFile"
+        Write-Host "##vso[task.setvariable variable=releaseChangelogFile]$changelogFile"
+    env:
+      RELEASE_NAME: ${{ parameters.releaseName }}

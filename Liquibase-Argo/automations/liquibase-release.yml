@@ -1,0 +1,55 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: releaseName
+    displayName: Release folder name
+    type: string
+  - name: environment
+    displayName: Target environment
+    type: string
+    default: Dev
+    values:
+      - Dev
+      - QA
+      - QA2
+      - QA3
+      - Stage
+      - UAT
+      - Prod
+
+pool:
+  name: 'ubuntu-22.04'
+
+variables:
+  - group: Trax-${{ parameters.environment }}
+  - name: liquibaseInstallDir
+    value: '$(Agent.TempDirectory)\liquibase'
+
+steps:
+  - checkout: self
+    fetchDepth: 1
+
+  # - template: adoTemplates/steps/steps-check-release-changelog.yml
+  #   parameters:
+  #     releaseName: ${{ parameters.releaseName }}
+
+  - template: adoTemplates/steps/steps-install-java.yml
+  - template: adoTemplates/steps/steps-install-liquibase.yml
+    parameters:
+      liquibaseInstallDir: $(liquibaseInstallDir)
+      liquibaseVersion: $(LIQUIBASE_VERSION)
+  - template: adoTemplates/steps/steps-liquibase-validate.yml
+    parameters:
+      changelogFile: $(releaseChangelogFile)
+      dbUrl: $(DB_URL)
+      dbUsername: $(DB_USERNAME)
+      dbPassword: $(DB_PASSWORD)
+      liquibaseInstallDir: $(liquibaseInstallDir)
+  - template: adoTemplates/steps/steps-liquibase-update.yml
+    parameters:
+      changelogFile: $(releaseChangelogFile)
+      dbUrl: $(DB_URL)
+      dbUsername: $(DB_USERNAME)
+      dbPassword: $(DB_PASSWORD)
+      liquibaseInstallDir: $(liquibaseInstallDir)
