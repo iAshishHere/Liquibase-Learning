@@ -2,9 +2,6 @@ trigger: none
 pr: none
 
 parameters:
-  - name: releaseName
-    displayName: Release folder name
-    type: string
   - name: environment
     displayName: Target environment
     type: string
@@ -18,21 +15,69 @@ parameters:
       - UAT
       - Prod
 
+resources:
+  pipelines:
+    - pipeline: releaseBuild
+      source: Liquibase-Release-Build
+      trigger: none
+
 pool:
   name: 'ubuntu-22.04'
 
 variables:
+  - group: TRAX-LIQUIBASE-SHARED
   - group: Trax-${{ parameters.environment }}
   - name: liquibaseInstallDir
-    value: '$(Agent.TempDirectory)\liquibase'
+    value: '$(Agent.TempDirectory)/liquibase'
+  - name: releaseDirectory
+    value: '$(Pipeline.Workspace)/release-content-$(System.JobId)'
 
 steps:
   - checkout: self
     fetchDepth: 1
 
-  # - template: adoTemplates/steps/steps-check-release-changelog.yml
-  #   parameters:
-  #     releaseName: ${{ parameters.releaseName }}
+  - download: releaseBuild
+    artifact: release-package
+
+  - task: ExtractFiles@1
+    displayName: Extract selected build artifact
+    inputs:
+      archiveFilePatterns: '$(Pipeline.Workspace)/releaseBuild/release-package/release.zip'
+      destinationFolder: $(releaseDirectory)
+      cleanDestinationFolder: false
+
+  - task: PowerShell@2
+    displayName: Verify artifact metadata and select changelog
+    inputs:
+      targetType: inline
+      pwsh: true
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $manifestPath = Join-Path $env:RELEASE_DIRECTORY 'manifest.json'
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($manifest.releaseName -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+            throw 'Artifact contains an invalid release name.'
+        }
+        if ([string]$manifest.buildId -cne $env:SELECTED_BUILD_ID) {
+            throw 'Artifact build ID does not match the selected pipeline resource.'
+        }
+        if ($manifest.sourceCommit -cnotmatch '\A[0-9a-fA-F]+\z') {
+            throw 'Artifact contains an invalid source commit.'
+        }
+        if ($manifest.sourceCommit -cne $env:SELECTED_SOURCE_COMMIT) {
+            throw 'Artifact source commit does not match the selected pipeline resource.'
+        }
+        $changelogFile = "Liquibase-Argo/Releases/$($manifest.releaseName)/changelog.xml"
+        $changelogPath = Join-Path $env:RELEASE_DIRECTORY $changelogFile
+        if (-not (Test-Path -LiteralPath $changelogPath -PathType Leaf)) {
+            throw "Artifact changelog not found: $changelogFile"
+        }
+        Write-Host "Deploying build $($manifest.buildId), commit $($manifest.sourceCommit), release $($manifest.releaseName)."
+        Write-Host "##vso[task.setvariable variable=releaseChangelogFile]$changelogFile"
+    env:
+      RELEASE_DIRECTORY: $(releaseDirectory)
+      SELECTED_BUILD_ID: $(resources.pipeline.releaseBuild.runID)
+      SELECTED_SOURCE_COMMIT: $(resources.pipeline.releaseBuild.sourceCommit)
 
   - template: adoTemplates/steps/steps-install-java.yml
   - template: adoTemplates/steps/steps-install-liquibase.yml
@@ -46,6 +91,7 @@ steps:
       dbUsername: $(DB_USERNAME)
       dbPassword: $(DB_PASSWORD)
       liquibaseInstallDir: $(liquibaseInstallDir)
+      workingDirectory: $(releaseDirectory)
   - template: adoTemplates/steps/steps-liquibase-update.yml
     parameters:
       changelogFile: $(releaseChangelogFile)
@@ -53,3 +99,4 @@ steps:
       dbUsername: $(DB_USERNAME)
       dbPassword: $(DB_PASSWORD)
       liquibaseInstallDir: $(liquibaseInstallDir)
+      workingDirectory: $(releaseDirectory)

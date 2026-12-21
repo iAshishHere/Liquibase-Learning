@@ -1,0 +1,29 @@
+parameters:
+  - name: changelogFile
+    type: string
+  - name: dbUrl
+    type: string
+  - name: dbUsername
+    type: string
+  - name: dbPassword
+    type: string
+  - name: liquibaseInstallDir
+    type: string
+  - name: workingDirectory
+    type: string
+
+steps:
+  - task: Bash@3
+    displayName: Liquibase update
+    inputs:
+      targetType: filePath
+      filePath: '$(Build.SourcesDirectory)/Liquibase-Argo/automations/scripts/run-liquibase.sh'
+      arguments: update
+    env:
+      LIQUIBASE_INSTALL_DIR: ${{ parameters.liquibaseInstallDir }}
+      LIQUIBASE_WORKING_DIR: ${{ parameters.workingDirectory }}
+      CHANGELOG_FILE: ${{ parameters.changelogFile }}
+      LIQUIBASE_COMMAND_URL: ${{ parameters.dbUrl }}
+      LIQUIBASE_COMMAND_USERNAME: ${{ parameters.dbUsername }}
+      LIQUIBASE_COMMAND_PASSWORD: ${{ parameters.dbPassword }}
+      LIQUIBASE_LICENSE_KEY: $(LIQUIBASE_LICENSE_KEY)

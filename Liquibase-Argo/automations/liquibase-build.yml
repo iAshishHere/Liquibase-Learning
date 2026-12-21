@@ -1,0 +1,95 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: releaseName
+    displayName: Release folder name
+    type: string
+
+pool:
+  name: 'ubuntu-22.04'
+
+variables:
+  - group: TRAX-LIQUIBASE-SHARED
+  - name: liquibaseInstallDir
+    value: '$(Agent.TempDirectory)/liquibase'
+  - name: packageDirectory
+    value: '$(Build.ArtifactStagingDirectory)/Trax-LiquibaseDrop'
+
+steps:
+  - checkout: self
+    fetchDepth: 1
+
+  - template: adoTemplates/steps/steps-check-release-changelog.yml
+    parameters:
+      releaseName: ${{ parameters.releaseName }}
+
+  - task: Bash@3
+    displayName: Stage selected release and build metadata
+    inputs:
+      targetType: inline
+      script: |
+        set -euo pipefail
+        source_directory="$BUILD_SOURCESDIRECTORY/Liquibase-Argo/Releases/$RELEASE_NAME"
+        if [[ -n "$(find "$source_directory" -type l -print -quit)" ]]; then
+          echo 'Release folders must not contain symbolic links.' >&2
+          exit 1
+        fi
+        [[ "$BUILD_BUILDID" =~ ^[0-9]+$ && "$BUILD_SOURCEVERSION" =~ ^[0-9a-fA-F]+$ ]] || {
+          echo 'Invalid build ID or source commit.' >&2
+          exit 1
+        }
+        mkdir -- "$PACKAGE_DIRECTORY"
+        mkdir -p -- "$PACKAGE_DIRECTORY/Liquibase-Argo/Releases" "$PACKAGE_DIRECTORY/reports" "$ARTIFACT_DIRECTORY"
+        cp -R -- "$source_directory" "$PACKAGE_DIRECTORY/Liquibase-Argo/Releases/"
+        printf 'Selected release changelog: %s\n' "$RELEASE_CHANGELOG" > "$PACKAGE_DIRECTORY/reports/release-changelog-check.txt"
+        printf '{"releaseName":"%s","buildId":"%s","sourceCommit":"%s"}\n' \
+          "$RELEASE_NAME" "$BUILD_BUILDID" "$BUILD_SOURCEVERSION" > "$PACKAGE_DIRECTORY/manifest.json"
+    env:
+      RELEASE_NAME: ${{ parameters.releaseName }}
+      RELEASE_CHANGELOG: $(releaseChangelogFile)
+      PACKAGE_DIRECTORY: $(packageDirectory)
+      ARTIFACT_DIRECTORY: '$(Build.ArtifactStagingDirectory)/release-artifact'
+
+  - template: adoTemplates/steps/steps-install-java.yml
+  - template: adoTemplates/steps/steps-install-liquibase.yml
+    parameters:
+      liquibaseInstallDir: $(liquibaseInstallDir)
+      liquibaseVersion: $(LIQUIBASE_VERSION)
+
+  - template: adoTemplates/steps/steps-liquibase-validate.yml
+    parameters:
+      changelogFile: $(releaseChangelogFile)
+      dbUrl: 'offline:mssql'
+      liquibaseInstallDir: $(liquibaseInstallDir)
+      workingDirectory: $(packageDirectory)
+      outputFile: '$(packageDirectory)/reports/liquibase-validate.txt'
+
+  - task: Bash@3
+    displayName: Liquibase Secure changelog checks
+    inputs:
+      targetType: filePath
+      filePath: '$(Build.SourcesDirectory)/Liquibase-Argo/automations/scripts/run-liquibase.sh'
+      arguments: checks
+    env:
+      LIQUIBASE_INSTALL_DIR: $(liquibaseInstallDir)
+      LIQUIBASE_WORKING_DIR: $(packageDirectory)
+      CHANGELOG_FILE: $(releaseChangelogFile)
+      LIQUIBASE_COMMAND_URL: 'offline:mssql'
+      LIQUIBASE_LICENSE_KEY: $(LIQUIBASE_LICENSE_KEY)
+      LIQUIBASE_OUTPUT_FILE: '$(packageDirectory)/reports/liquibase-checks.txt'
+
+  - task: ArchiveFiles@2
+    displayName: Archive release and validation outputs
+    inputs:
+      rootFolderOrFile: $(packageDirectory)
+      includeRootFolder: false
+      archiveType: zip
+      archiveFile: '$(Build.ArtifactStagingDirectory)/release-artifact/release.zip'
+      replaceExistingArchive: false
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish release artifact
+    inputs:
+      targetPath: '$(Build.ArtifactStagingDirectory)/release-artifact'
+      artifact: release-package

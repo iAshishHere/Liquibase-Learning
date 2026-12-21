@@ -1,58 +1,78 @@
-# Release Liquibase pipeline
+# Liquibase release build and deployment
 
-Create an Azure DevOps pipeline using `Liquibase-Argo/automations/liquibase-release.yml`.
-Run it manually on the branch or commit containing the release, and enter the
-folder name (for example, `POC-Release-27.1`) and select the target environment.
-The available environments are QA, QA2, QA3, Stage, UAT, and Prod; QA is the
-default. The pipeline checks that
-`Liquibase-Argo/Releases/<release name>/changelog.xml` exists, is non-empty,
-and is well-formed XML with a Liquibase `databaseChangeLog` root element.
-It rejects XML document type declarations. It then installs Java and
-Liquibase, validates the changelog with Liquibase, and updates the selected
-database. The XML check does not replace Liquibase validation, which must
-succeed before update runs. The selected changelog must explicitly reference
-the SQL scripts or other changelogs that should run.
+Create two Azure DevOps pipelines from this repository:
 
-The pipeline currently loads `VG-QASOW` for every environment, regardless of
-the selection. Before using environment-specific targets, create and authorize
-the variable groups `Trax-QA`, `Trax-QA2`, `Trax-QA3`, `Trax-Stage`, `Trax-UAT`,
-and `Trax-Prod` in Azure DevOps, and switch the pipeline to its commented
-`Trax-${{ parameters.environment }}` group reference. The active group must contain:
+1. **Liquibase-Release-Build**, using `liquibase-build.yml`. The deployment
+   pipeline resource refers to this exact pipeline name; update its `source` if
+   your Azure DevOps pipeline has a different name.
+2. A deployment pipeline using `liquibase-release.yml`.
 
-| Variable | Description |
-| --- | --- |
-| `DB_URL` | Target database JDBC URL |
-| `DB_USERNAME` | Target database username |
-| `DB_PASSWORD` | Target database password; mark this variable secret |
+Run the build manually against the desired branch or commit and provide a
+release folder name, such as `POC-Release-27.1`. It checks the release name
+and changelog XML, copies the entire release folder to a staging directory,
+installs Java and Liquibase, then runs `validate` and Liquibase Secure
+`checks run --checks-scope=changelog` against an **offline SQL Server**
+connection. Only a successful build publishes `release-package/release.zip`.
+The zip contains:
 
-Set `LIQUIBASE_VERSION` as a pipeline variable or in each environment's variable
-group.
+```text
+manifest.json
+Liquibase-Argo/Releases/<release name>/changelog.xml
+Liquibase-Argo/Releases/<release name>/scripts/...
+reports/release-changelog-check.txt
+reports/liquibase-validate.txt
+reports/liquibase-checks.txt
+```
 
-The pipeline uses the `Xchange-Build` agent pool, as in the drift-detection
-pipeline. Configure its database variables and any required driver or license
-before running it. Restrict permission to run the pipeline and use the database
-credentials, since update applies changes immediately.
+The manifest records the release name, build ID, and source commit. The same
+relative changelog path is used for build and deployment. Symbolic links are
+rejected so that the package does not depend on files outside the release.
+Place all referenced changelogs and scripts inside the selected release folder;
+the build runs Liquibase against the staged copy, not the source checkout.
+Review the packaged reports and protect artifact access: SQL and check results
+may contain sensitive information.
 
-## Assumed template contract
+The offline checks do not inspect the state of any real database or prove that
+the update will succeed on a target. `status` is not run in the build. Default
+enabled changelog-scoped Secure checks are used; their availability and output
+depend on the installed Liquibase version and license.
 
-The included `adoTemplates/steps/steps-check-release-changelog.yml` template
-accepts `releaseName` and exposes the checked, repository-relative path as
-`$(releaseChangelogFile)` to later steps in the same job. It checks the release
-name as well as the changelog so callers cannot bypass the name check.
+Run the deployment pipeline manually. In the **Resources** version picker,
+select the successful `Liquibase-Release-Build` run to deploy and choose the
+target environment. If no version is selected, Azure DevOps may select the
+latest eligible build automatically; always explicitly select and verify the
+intended run. The pipeline downloads that run's artifact, verifies its build ID
+and source commit, and runs Liquibase validate and update on its packaged
+changelog. Select the same build run for each environment to promote the same
+release contents.
 
-The four templates referenced by the pipeline are external prerequisites and
-must be present under `adoTemplates/steps/` before Azure DevOps can compile it.
-The Java installer takes no parameters; the Liquibase installer takes
-`liquibaseInstallDir` and `liquibaseVersion`, matching the drift pipeline.
-Both the validate and update templates are assumed to take `changelogFile`,
-`dbUrl`, `dbUsername`, `dbPassword`, and `liquibaseInstallDir`. They must
-propagate Liquibase failures to the job and must not override the normal
-success-only condition for update.
+The deployment uses its own checked-out pipeline templates and runner, so pin
+or govern that pipeline's source branch and the Liquibase version as well as
+the artifact when reproducibility matters. Configure Azure DevOps approvals,
+permissions, and protected variable groups for sensitive environments before
+deploying. The pipeline itself does not add an approval gate.
 
-The `changelogFile` parameter is a path relative to the repository root.
-Both templates must run Liquibase from that root and use the supplied path
-consistently so changeset identities remain stable across runs. They must pass
-credentials securely without printing them.
+## Configuration and prerequisites
+
+- Authorize `TRAX-LIQUIBASE-SHARED` for both pipelines. It must provide
+  `LIQUIBASE_VERSION` and a secret `LIQUIBASE_LICENSE_KEY` valid for Liquibase
+  Secure checks.
+- Authorize `Trax-Dev`, `Trax-QA`, `Trax-QA2`, `Trax-QA3`, `Trax-Stage`,
+  `Trax-UAT`, and `Trax-Prod` as needed. Each target group must provide
+  `DB_URL`, `DB_USERNAME`, and secret `DB_PASSWORD`. Avoid defining these names
+  or the shared variables in multiple groups.
+- Both pipelines use the existing `ubuntu-22.04` agent pool. Ensure its agents
+  have PowerShell, Bash, archive utilities, and any needed JDBC driver.
+- The Java and Liquibase installer templates are assumed to exist at
+  `adoTemplates/steps/steps-install-java.yml` and
+  `adoTemplates/steps/steps-install-liquibase.yml`. The latter accepts
+  `liquibaseInstallDir` and `liquibaseVersion` and must install an executable
+  at `<liquibaseInstallDir>/liquibase`. These two templates are not included
+  here and must be provided before Azure DevOps can compile the pipelines.
+- The included validate and update templates use the shared
+  `scripts/run-liquibase.sh` runner; the build uses it for checks as well.
+  Credentials and the license are passed through environment variables, not
+  command arguments.
 
 The POC release folders are placeholders: the 27.1 changelog is empty and the
 27.2 changelog is not yet present. Add valid changelogs and scripts before
