@@ -47,6 +47,21 @@ grep -Fx -- '--checks-scope=changelog' "$test_dir/arguments" >/dev/null
 
 export LIQUIBASE_COMMAND_URL='jdbc:sqlserver://server' LIQUIBASE_COMMAND_USERNAME=user
 export LIQUIBASE_COMMAND_PASSWORD=user-password
+bash "$runner" status >"$test_dir/console"
+grep -Fx -- '--changelog-file=changelog.xml' "$test_dir/arguments" >/dev/null
+grep -Fx -- status "$test_dir/arguments" >/dev/null
+[[ "$(cat "$test_dir/cwd")" == "$test_dir/work" ]]
+if grep -E 'jdbc:sqlserver|user-password|license-secret' "$test_dir/result" "$test_dir/console" >/dev/null; then
+  echo 'Connection settings leaked in status output.' >&2
+  exit 1
+fi
+
+export MOCK_EXIT=7
+exit_code=0
+bash "$runner" status >"$test_dir/console" 2>&1 || exit_code=$?
+[[ "$exit_code" == 7 ]] || { echo 'Liquibase status failure was not propagated.' >&2; exit 1; }
+unset MOCK_EXIT
+
 bash "$runner" update >"$test_dir/console"
 grep -Fx -- update "$test_dir/arguments" >/dev/null
 if grep -E 'jdbc:sqlserver|user-password|license-secret' "$test_dir/result" "$test_dir/console" >/dev/null; then

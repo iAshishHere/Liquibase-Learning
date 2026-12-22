@@ -3,7 +3,7 @@ set -euo pipefail
 
 operation=${1:?Liquibase operation is required}
 case "$operation" in
-  validate|checks|update) ;;
+  validate|checks|status|update) ;;
   *) echo "Unsupported Liquibase operation: $operation" >&2; exit 1 ;;
 esac
 
@@ -57,6 +57,7 @@ arguments=("--changelog-file=$CHANGELOG_FILE")
 case "$operation" in
   validate) arguments+=(validate) ;;
   checks) arguments+=(checks run --checks-scope=changelog) ;;
+  status) arguments+=(status) ;;
   update) arguments+=(update) ;;
 esac
 

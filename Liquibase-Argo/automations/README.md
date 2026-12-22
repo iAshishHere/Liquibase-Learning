@@ -42,9 +42,10 @@ select the successful `Liquibase-Release-Build` run to deploy and choose the
 target environment. If no version is selected, Azure DevOps may select the
 latest eligible build automatically; always explicitly select and verify the
 intended run. The pipeline downloads that run's artifact, verifies its build ID
-and source commit, and runs Liquibase validate and update on its packaged
-changelog. Select the same build run for each environment to promote the same
-release contents.
+and source commit, and runs Liquibase validate, status, and update in that
+order on its packaged changelog. Status reports pending changes without applying
+them; if it fails, update does not run. Select the same build run for each
+environment to promote the same release contents.
 
 The deployment uses its own checked-out pipeline templates and runner, so pin
 or govern that pipeline's source branch and the Liquibase version as well as
@@ -69,7 +70,7 @@ deploying. The pipeline itself does not add an approval gate.
   `liquibaseInstallDir` and `liquibaseVersion` and must install an executable
   at `<liquibaseInstallDir>/liquibase`. These two templates are not included
   here and must be provided before Azure DevOps can compile the pipelines.
-- The included validate and update templates use the shared
+- The included validate, status, and update templates use the shared
   `scripts/run-liquibase.sh` runner; the build uses it for checks as well.
   Credentials and the license are passed through environment variables, not
   command arguments.

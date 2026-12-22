@@ -92,6 +92,14 @@ steps:
       dbPassword: $(DB_PASSWORD)
       liquibaseInstallDir: $(liquibaseInstallDir)
       workingDirectory: $(releaseDirectory)
+  - template: adoTemplates/steps/steps-liquibase-status.yml
+    parameters:
+      changelogFile: $(releaseChangelogFile)
+      dbUrl: $(DB_URL)
+      dbUsername: $(DB_USERNAME)
+      dbPassword: $(DB_PASSWORD)
+      liquibaseInstallDir: $(liquibaseInstallDir)
+      workingDirectory: $(releaseDirectory)
   - template: adoTemplates/steps/steps-liquibase-update.yml
     parameters:
       changelogFile: $(releaseChangelogFile)
